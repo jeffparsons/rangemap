@@ -113,7 +113,6 @@ where
         // REVISIT: allocation could be avoided if Gen::gen_size were public (https://github.com/BurntSushi/quickcheck/issues/326#issue-2653601170)
         <alloc::vec::Vec<(RangeInclusive<_>, _)>>::arbitrary(g)
             .into_iter()
-            .filter(|(range, _)| !range.is_empty())
             .collect()
     }
 }
@@ -243,20 +242,13 @@ where
     /// any existing range _mapping to the same value_, then the ranges
     /// will be coalesced into a single contiguous range.
     ///
-    /// # Panics
-    ///
-    /// Panics if range `start > end`.
+    /// Inserting an empty range is a no-op.
     pub fn insert(&mut self, range: RangeInclusive<K>, value: V) {
         use core::ops::Bound;
 
-        // Backwards ranges don't make sense.
-        // `RangeInclusive` doesn't enforce this,
-        // and we don't want weird explosions further down
-        // if someone gives us such a range.
-        assert!(
-            range.start() <= range.end(),
-            "Range start can not be after range end"
-        );
+        if range.is_empty() {
+            return;
+        }
 
         // Wrap up the given range so that we can "borrow"
         // it as a wrapper reference to either its start or end.
@@ -379,21 +371,13 @@ where
     /// in the map, then those ranges will be contracted to no
     /// longer cover the removed range.
     ///
-    ///
-    /// # Panics
-    ///
-    /// Panics if range `start > end`.
+    /// Removing an empty range is a no-op.
     pub fn remove(&mut self, range: RangeInclusive<K>) {
         use core::ops::Bound;
 
-        // Backwards ranges don't make sense.
-        // `RangeInclusive` doesn't enforce this,
-        // and we don't want weird explosions further down
-        // if someone gives us such a range.
-        assert!(
-            range.start() <= range.end(),
-            "Range start can not be after range end"
-        );
+        if range.is_empty() {
+            return;
+        }
 
         let range_start_wrapper: RangeInclusiveStartWrapper<K> =
             RangeInclusiveStartWrapper::new(range);
@@ -547,13 +531,15 @@ where
     /// contained in `outer_range` that are not covered by
     /// any range stored in the map.
     ///
+    /// An empty outer range yields no gaps.
+    ///
     /// The iterator element type is `RangeInclusive<K>`.
     pub fn gaps<'a>(&'a self, outer_range: &'a RangeInclusive<K>) -> Gaps<'a, K, V, StepFnsT> {
         let overlap_iter = self.overlapping(outer_range);
         Gaps {
             candidate_needs_plus_one: false,
             candidate_start: outer_range.start(),
-            query_end: outer_range.end(),
+            query_end: (!outer_range.is_empty()).then(|| outer_range.end()),
             btm_range_iter: overlap_iter.btm_range_iter,
             // We'll start the candidate range at the start of the outer range
             // without checking what's there. Each time we yield an item,
@@ -564,32 +550,38 @@ where
 
     /// Gets an iterator over all the stored ranges that are
     /// either partially or completely overlapped by the given range.
+    /// An empty range yields no matches.
     pub fn overlapping<R: Borrow<RangeInclusive<K>>>(
         &'_ self,
         range: R,
     ) -> Overlapping<'_, K, V, R> {
-        // Find the first matching stored range by its _end_,
-        // using sneaky layering and `Borrow` implementation. (See `range_wrappers` module.)
-        let start_sliver = RangeInclusiveEndWrapper::new(
-            range.borrow().start().clone()..=range.borrow().start().clone(),
-        );
-        let btm_range_iter = self
-            .btm
-            .range::<RangeInclusiveEndWrapper<K>, RangeFrom<&RangeInclusiveEndWrapper<K>>>(
-                &start_sliver..,
+        let empty = range.borrow().is_empty();
+        let btm_range_iter = if empty {
+            Default::default()
+        } else {
+            // Find the first matching stored range by its _end_,
+            // using sneaky layering and `Borrow` implementation. (See `range_wrappers` module.)
+            let start_sliver = RangeInclusiveEndWrapper::new(
+                range.borrow().start().clone()..=range.borrow().start().clone(),
             );
+            self.btm
+                .range::<RangeInclusiveEndWrapper<K>, RangeFrom<&RangeInclusiveEndWrapper<K>>>(
+                    &start_sliver..,
+                )
+        };
         Overlapping {
             query_range: range,
             btm: &self.btm,
             btm_range_iter,
-            btm_range_iter_back: None,
+            // For an empty query, prevent next_back from starting a new search.
+            btm_range_iter_back: empty.then(Default::default),
             last_front: None,
             last_back: None,
         }
     }
 
     /// Returns `true` if any range in the map completely or partially
-    /// overlaps the given range.
+    /// overlaps the given range. An empty range overlaps nothing.
     pub fn overlaps(&self, range: &RangeInclusive<K>) -> bool {
         self.overlapping(range).next().is_some()
     }
@@ -812,11 +804,10 @@ where
 pub struct Gaps<'a, K, V, StepFnsT> {
     /// Would be redundant, but we need an extra flag to
     /// avoid overflowing when dealing with inclusive ranges.
-    ///
-    /// All other things here are ignored if `done` is `true`.
     candidate_needs_plus_one: bool,
     candidate_start: &'a K,
-    query_end: &'a K,
+    // None for an empty outer range or once we've checked for a tail gap.
+    query_end: Option<&'a K>,
     btm_range_iter: alloc::collections::btree_map::Range<'a, RangeInclusiveStartWrapper<K>, V>,
     _phantom: PhantomData<StepFnsT>,
 }
@@ -837,12 +828,13 @@ where
     type Item = RangeInclusive<K>;
 
     fn next(&mut self) -> Option<Self::Item> {
+        let query_end = self.query_end?;
         for overlap in self.btm_range_iter.by_ref() {
             let overlap = overlap.0;
 
             // If the range in the map has advanced beyond the query range, return
             // any tail gap.
-            if *self.query_end < *overlap.start() {
+            if *query_end < *overlap.start() {
                 break;
             }
 
@@ -865,19 +857,14 @@ where
 
         // Now that we've run out of items, the only other possible
         // gap is one at the end of the outer range.
-        let candidate_needs_plus_one = core::mem::replace(&mut self.candidate_needs_plus_one, true);
-
-        let cur_candidate_start = core::mem::replace(&mut self.candidate_start, self.query_end);
-        if candidate_needs_plus_one {
-            if *cur_candidate_start < *self.query_end {
-                return Some(StepFnsT::add_one(cur_candidate_start)..=self.query_end.clone());
-            }
-        } else if *cur_candidate_start <= *self.query_end {
-            // There's a gap at the end!
-            return Some(cur_candidate_start.clone()..=self.query_end.clone());
+        self.query_end = None;
+        if !self.candidate_needs_plus_one {
+            Some(self.candidate_start.clone()..=query_end.clone())
+        } else if self.candidate_start < query_end {
+            Some(StepFnsT::add_one(self.candidate_start)..=query_end.clone())
+        } else {
+            None
         }
-
-        None
     }
 }
 
@@ -1078,10 +1065,6 @@ mod tests {
 
     #[proptest]
     fn test_arbitrary_map_u8(ranges: Vec<(RangeInclusive<u8>, String)>) {
-        let ranges: Vec<_> = ranges
-            .into_iter()
-            .filter(|(range, _value)| range.start() != range.end())
-            .collect();
         let set = ranges
             .iter()
             .fold(RangeInclusiveMap::new(), |mut set, (range, value)| {
@@ -1166,6 +1149,65 @@ mod tests {
                 .cloned()
                 .collect(),
         );
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn construction_and_extension_skip_empty_ranges() {
+        let mut map: RangeInclusiveMap<_, _> = [(2..=1, 0), (1..=2, 1)].iter().cloned().collect();
+        map.extend([(4..=1, 0), (3..=4, 1)]);
+        assert_eq!(map, RangeInclusiveMap::from([(1..=4, 1)]));
+        assert_eq!(
+            map,
+            range_inclusive_map![2..=1 => 0, 1..=4 => 1, 4..=1 => 0]
+        );
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn empty_ranges() {
+        let mut exhausted = 3..=3;
+        exhausted.next();
+        let mut exhausted_max = u32::MAX..=u32::MAX;
+        exhausted_max.next();
+        let original = range_inclusive_map![0..=4 => 'a', 5..=9 => 'b', u32::MAX..=u32::MAX => 'c'];
+        for range in [
+            1..=0,
+            4..=3,
+            5..=4,
+            7..=3,
+            15..=14,
+            exhausted,
+            exhausted_max,
+        ] {
+            let mut map = original.clone();
+            map.insert(range.clone(), 'x');
+            assert_eq!(map, original);
+            map.remove(range.clone());
+            assert_eq!(map, original);
+
+            assert!(!map.overlaps(&range));
+            let mut overlaps = map.overlapping(&range);
+            assert_eq!(overlaps.next(), None);
+            assert_eq!(overlaps.next_back(), None);
+            assert_eq!(map.overlapping(range.clone()).next_back(), None);
+            assert_eq!(map.gaps(&range).next(), None);
+            // Even with nothing stored, there must be no tail gap.
+            assert_eq!(
+                RangeInclusiveMap::<u32, ()>::new().gaps(&range).next(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn inclusive_singletons_are_nonempty() {
+        let mut map = range_inclusive_map![5..=5 => 'a'];
+        assert_eq!(map.get(&5), Some(&'a'));
+        assert!(map.overlaps(&(5..=5)));
+        map.remove(5..=5);
+        assert!(map.is_empty());
+        assert_eq!(map.gaps(&(5..=5)).next(), Some(5..=5));
     }
 
     trait RangeInclusiveMapExt<K, V> {
@@ -1735,7 +1777,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_outer_range_with_item_straddling() {
+    fn singleton_outer_range_with_item_straddling() {
         let mut range_map: RangeInclusiveMap<u32, ()> = RangeInclusiveMap::new();
         // 0 1 2 3 4 5 6 7 8 9
         // ◌ ◌ ◆-----◆ ◌ ◌ ◌ ◌ ◌
@@ -2058,6 +2100,14 @@ mod tests {
             serde_json::from_str(input).expect("Failed to deserialize");
         let reserialized = serde_json::to_string(&range_map).expect("Failed to re-serialize");
         assert_eq!(reserialized, input);
+    }
+
+    #[cfg(feature = "serde1")]
+    #[test]
+    fn deserialization_skips_empty_ranges() {
+        let map: RangeInclusiveMap<u32, u32> =
+            serde_json::from_str("[[[5,4],1],[[1,1],2],[[3,1],3]]").expect("Failed to deserialize");
+        assert_eq!(map, range_inclusive_map![1..=1 => 2]);
     }
 
     // const fn

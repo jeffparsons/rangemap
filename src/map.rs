@@ -93,7 +93,6 @@ where
         // REVISIT: allocation could be avoided if Gen::gen_size were public (https://github.com/BurntSushi/quickcheck/issues/326#issue-2653601170)
         <alloc::vec::Vec<(Range<_>, _)>>::arbitrary(g)
             .into_iter()
-            .filter(|(range, _)| !range.is_empty())
             .collect()
     }
 }
@@ -184,9 +183,7 @@ where
     /// contained in `outer_range` that are not covered by
     /// any range stored in the map.
     ///
-    /// If the start and end of the outer range are the same
-    /// and it does not overlap any stored range, then a single
-    /// empty gap will be returned.
+    /// An empty outer range yields no gaps.
     ///
     /// The iterator element type is `Range<K>`.
     pub fn gaps<'a>(&'a self, outer_range: &'a Range<K>) -> Gaps<'a, K, V> {
@@ -200,29 +197,35 @@ where
 
     /// Gets an iterator over all the stored ranges that are
     /// either partially or completely overlapped by the given range.
+    /// An empty range yields no matches.
     pub fn overlapping<R: Borrow<Range<K>>>(&'_ self, range: R) -> Overlapping<'_, K, V, R> {
-        // Find the first matching stored range by its _end_,
-        // using sneaky layering and `Borrow` implementation. (See `range_wrappers` module.)
-        let start_sliver =
-            RangeEndWrapper::new(range.borrow().start.clone()..range.borrow().start.clone());
-        let btm_range_iter = self
-            .btm
-            .range::<RangeEndWrapper<K>, (Bound<&RangeEndWrapper<K>>, Bound<_>)>((
-                Bound::Excluded(&start_sliver),
-                Bound::Unbounded,
-            ));
+        let empty = range.borrow().is_empty();
+        let btm_range_iter = if empty {
+            Default::default()
+        } else {
+            // Find the first matching stored range by its _end_,
+            // using sneaky layering and `Borrow` implementation. (See `range_wrappers` module.)
+            let start_sliver =
+                RangeEndWrapper::new(range.borrow().start.clone()..range.borrow().start.clone());
+            self.btm
+                .range::<RangeEndWrapper<K>, (Bound<&RangeEndWrapper<K>>, Bound<_>)>((
+                    Bound::Excluded(&start_sliver),
+                    Bound::Unbounded,
+                ))
+        };
         Overlapping {
             query_range: range,
             btm: &self.btm,
             btm_range_iter,
-            btm_range_iter_back: None,
+            // For an empty query, prevent next_back from starting a new search.
+            btm_range_iter_back: empty.then(Default::default),
             last_front: None,
             last_back: None,
         }
     }
 
     /// Returns `true` if any range in the map completely or partially
-    /// overlaps the given range.
+    /// overlaps the given range. An empty range overlaps nothing.
     pub fn overlaps(&self, range: &Range<K>) -> bool {
         self.overlapping(range).next().is_some()
     }
@@ -259,13 +262,11 @@ where
     /// any existing range _mapping to the same value_, then the ranges
     /// will be coalesced into a single contiguous range.
     ///
-    /// # Panics
-    ///
-    /// Panics if range `start >= end`.
+    /// Inserting an empty range is a no-op.
     pub fn insert(&mut self, range: Range<K>, value: V) {
-        // We don't want to have to make empty ranges make sense;
-        // they don't represent anything meaningful in this structure.
-        assert!(range.start < range.end);
+        if range.is_empty() {
+            return;
+        }
 
         // Wrap up the given range so that we can "borrow"
         // it as a wrapper reference to either its start or end.
@@ -372,14 +373,11 @@ where
     /// in the map, then those ranges will be contracted to no
     /// longer cover the removed range.
     ///
-    ///
-    /// # Panics
-    ///
-    /// Panics if range `start >= end`.
+    /// Removing an empty range is a no-op.
     pub fn remove(&mut self, range: Range<K>) {
-        // We don't want to have to make empty ranges make sense;
-        // they don't represent anything meaningful in this structure.
-        assert!(range.start < range.end);
+        if range.is_empty() {
+            return;
+        }
 
         let start_wrapper: RangeStartWrapper<K> = RangeStartWrapper::new(range);
         let range = &start_wrapper.end_wrapper.range;
@@ -956,10 +954,6 @@ mod tests {
 
     #[proptest]
     fn test_arbitrary_map_u8(ranges: Vec<(Range<u8>, String)>) {
-        let ranges: Vec<_> = ranges
-            .into_iter()
-            .filter(|(range, _value)| range.start != range.end)
-            .collect();
         let set = ranges
             .iter()
             .fold(RangeMap::new(), |mut set, (range, value)| {
@@ -1041,6 +1035,35 @@ mod tests {
                 .cloned()
                 .collect(),
         );
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn construction_and_extension_skip_empty_ranges() {
+        let mut map: RangeMap<_, _> = [(2..2, 0), (1..3, 1), (3..1, 0)].iter().cloned().collect();
+        map.extend([(3..1, 0), (3..5, 1), (4..4, 0)]);
+        assert_eq!(map, RangeMap::from([(1..5, 1)]));
+        assert_eq!(map, range_map![2..2 => 0, 1..5 => 1, 4..1 => 0]);
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn empty_ranges() {
+        let original = range_map![0..5 => 'a', 5..10 => 'b'];
+        for range in [0..0, 3..3, 5..5, 10..10, 15..15, 4..1, 7..3] {
+            let mut map = original.clone();
+            map.insert(range.clone(), 'x');
+            assert_eq!(map, original);
+            map.remove(range.clone());
+            assert_eq!(map, original);
+
+            assert!(!map.overlaps(&range));
+            let mut overlaps = map.overlapping(&range);
+            assert_eq!(overlaps.next(), None);
+            assert_eq!(overlaps.next_back(), None);
+            assert_eq!(map.overlapping(range.clone()).next_back(), None);
+            assert_eq!(map.gaps(&range).next(), None);
+        }
     }
 
     trait RangeMapExt<K, V> {
@@ -1936,6 +1959,14 @@ mod tests {
             serde_json::from_str(input).expect("Failed to deserialize");
         let reserialized = serde_json::to_string(&range_map).expect("Failed to re-serialize");
         assert_eq!(reserialized, input);
+    }
+
+    #[cfg(feature = "serde1")]
+    #[test]
+    fn deserialization_skips_empty_ranges() {
+        let map: RangeMap<u32, u32> =
+            serde_json::from_str("[[[5,5],1],[[1,4],2],[[3,1],3]]").expect("Failed to deserialize");
+        assert_eq!(map, range_map![1..4 => 2]);
     }
 
     // const fn

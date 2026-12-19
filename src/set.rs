@@ -120,9 +120,7 @@ where
     /// any existing range, then the ranges will be coalesced into
     /// a single contiguous range.
     ///
-    /// # Panics
-    ///
-    /// Panics if range `start >= end`.
+    /// Inserting an empty range is a no-op.
     pub fn insert(&mut self, range: Range<T>) {
         self.rm.insert(range, ());
     }
@@ -133,9 +131,7 @@ where
     /// in the set, then those ranges will be contracted to no
     /// longer cover the removed range.
     ///
-    /// # Panics
-    ///
-    /// Panics if range `start >= end`.
+    /// Removing an empty range is a no-op.
     pub fn remove(&mut self, range: Range<T>) {
         self.rm.remove(range);
     }
@@ -144,9 +140,7 @@ where
     /// contained in `outer_range` that are not covered by
     /// any range stored in the set.
     ///
-    /// If the start and end of the outer range are the same
-    /// and it does not overlap any stored range, then a single
-    /// empty gap will be returned.
+    /// An empty outer range yields no gaps.
     ///
     /// The iterator element type is `Range<T>`.
     pub fn gaps<'a>(&'a self, outer_range: &'a Range<T>) -> Gaps<'a, T> {
@@ -157,6 +151,7 @@ where
 
     /// Gets an iterator over all the stored ranges that are
     /// either partially or completely overlapped by the given range.
+    /// An empty range yields no matches.
     ///
     /// The iterator element type is `&Range<T>`.
     pub fn overlapping<R: Borrow<Range<T>>>(&'_ self, range: R) -> Overlapping<'_, T, R> {
@@ -166,7 +161,7 @@ where
     }
 
     /// Returns `true` if any range in the set completely or partially
-    /// overlaps the given range.
+    /// overlaps the given range. An empty range overlaps nothing.
     pub fn overlaps(&self, range: &Range<T>) -> bool {
         self.overlapping(range).next().is_some()
     }
@@ -472,12 +467,7 @@ mod tests {
 
         fn arbitrary_with(_parameters: Self::Parameters) -> Self::Strategy {
             any::<Vec<Range<T>>>()
-                .prop_map(|ranges| {
-                    ranges
-                        .into_iter()
-                        .filter(|range| range.start != range.end)
-                        .collect::<RangeSet<T>>()
-                })
+                .prop_map(|ranges| ranges.into_iter().collect::<RangeSet<T>>())
                 .boxed()
         }
     }
@@ -527,17 +517,8 @@ mod tests {
         assert_eq!(forward, backward);
     }
 
-    // neccessary due to assertion on empty ranges
-    fn filter_ranges<T: Ord>(ranges: Vec<Range<T>>) -> Vec<Range<T>> {
-        ranges
-            .into_iter()
-            .filter(|range| range.start != range.end)
-            .collect()
-    }
-
     #[proptest]
     fn test_arbitrary_set_u8(ranges: Vec<Range<u8>>) {
-        let ranges = filter_ranges(ranges);
         let set = ranges.iter().fold(RangeSet::new(), |mut set, range| {
             set.insert(range.clone());
             set
@@ -607,6 +588,35 @@ mod tests {
             range_set![0..100, 200..300, 400..500],
             [0..100, 200..300, 400..500].iter().cloned().collect(),
         );
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn construction_and_extension_skip_empty_ranges() {
+        let mut set: RangeSet<_> = [2..2, 1..3, 3..1].iter().cloned().collect();
+        set.extend([3..1, 3..5, 4..4]);
+        assert_eq!(set, range_set![1..5]);
+        assert_eq!(set, range_set![2..2, 1..5, 4..1]);
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn empty_ranges() {
+        let original = range_set![0..10];
+        for range in [0..0, 3..3, 5..5, 10..10, 15..15, 4..1, 7..3] {
+            let mut set = original.clone();
+            set.insert(range.clone());
+            assert_eq!(set, original);
+            set.remove(range.clone());
+            assert_eq!(set, original);
+
+            assert!(!set.overlaps(&range));
+            let mut overlaps = set.overlapping(&range);
+            assert_eq!(overlaps.next(), None);
+            assert_eq!(overlaps.next_back(), None);
+            assert_eq!(set.overlapping(range.clone()).next_back(), None);
+            assert_eq!(set.gaps(&range).next(), None);
+        }
     }
 
     #[proptest]
@@ -799,6 +809,14 @@ mod tests {
         let range_set: RangeSet<u32> = serde_json::from_str(input).expect("Failed to deserialize");
         let reserialized = serde_json::to_string(&range_set).expect("Failed to re-serialize");
         assert_eq!(reserialized, input);
+    }
+
+    #[cfg(feature = "serde1")]
+    #[test]
+    fn deserialization_skips_empty_ranges() {
+        let set: RangeSet<u32> =
+            serde_json::from_str("[[5,5],[1,4],[3,1]]").expect("Failed to deserialize");
+        assert_eq!(set, range_set![1..4]);
     }
 
     // const fn

@@ -15,9 +15,8 @@ enum Op {
 impl Op {
     fn apply(self, map: &mut RangeMap<u8, u8>) {
         match self {
-            Op::Insert(r, v) if r.start < r.end => map.insert(r, v),
-            Op::Remove(r) if r.start < r.end => map.remove(r),
-            _ => (),
+            Op::Insert(r, v) => map.insert(r, v),
+            Op::Remove(r) => map.remove(r),
         }
     }
 }
@@ -60,10 +59,7 @@ fuzz_target!(|input: Input| {
             // Truncate anything straddling either edge.
             u8::max(*start, outer_range.start)..u8::min(*end, outer_range.end)
         })
-        .filter(|range| {
-            // Reject anything that is now empty after being truncated.
-            !range.is_empty()
-        })
+        .inspect(|range| assert!(!range.is_empty()))
         .collect();
 
     keys.extend(gaps.into_iter());
