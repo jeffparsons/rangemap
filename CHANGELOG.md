@@ -1,4 +1,4 @@
-### Unreleased
+### v1.10.0 (2026-12-19)
 
 - **Fixes**
     - All maps and sets now ignore empty ranges on insertion and removal, including reversed ranges and exhausted inclusive ranges. This replaces a documented panic. Callers that rely on the check can use `assert!(!range.is_empty())`. Thanks to [xfbs](https://github.com/jeffparsons/rangemap/pull/78) and [Kinrany](https://github.com/jeffparsons/rangemap/pull/112)!
