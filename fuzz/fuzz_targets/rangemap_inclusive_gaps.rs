@@ -60,10 +60,7 @@ fuzz_target!(|input: Input| {
             u8::max(*range.start(), *outer_range.start())
                 ..=u8::min(*range.end(), *outer_range.end())
         })
-        .filter(|range| {
-            // Reject anything that is now empty after being truncated.
-            !range.is_empty()
-        })
+        .inspect(|range| assert!(!range.is_empty()))
         .collect();
     keys.extend(gaps.into_iter());
     keys.sort_by_key(|key| *key.start());

@@ -87,11 +87,20 @@ for (range, person) in roster.iter() {
 // 2019-03-04UTC (P7D): Carol
 ```
 
+
 ## Empty ranges
 
-Insert and remove operations in this crate change a subset of the data structure,
-defined by the passed range. When the passed range is empty, the operation
-results in a no-op, similar to adding 0 to a number.
+An empty range contains no keys, so inserting or removing one leaves a map or
+set unchanged. Collecting, extending and deserializing also skip empty ranges.
+An empty query overlaps nothing and yields no gaps.
+
+We use [`Range::is_empty`] and [`RangeInclusive::is_empty`] to check for
+emptiness. This includes reversed ranges and exhausted inclusive ranges.
+For example, `5..5` is empty, while `5..=5` contains the single key `5`.
+
+If an empty range indicates a bug in your application, use
+`assert!(!range.is_empty())` before passing it to the map or set.
+
 
 ## Crate features
 
@@ -154,6 +163,8 @@ book for general information about operating without the standard library.
 [`RangeInclusiveSet`]: crate::RangeInclusiveSet
 [`Range`]: core::ops::Range
 [`RangeInclusive`]: core::ops::RangeInclusive
+[`Range::is_empty`]: core::ops::Range::is_empty
+[`RangeInclusive::is_empty`]: core::ops::RangeInclusive::is_empty
 
 */
 

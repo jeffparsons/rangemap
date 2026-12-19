@@ -160,6 +160,8 @@ where
     /// contained in `outer_range` that are not covered by
     /// any range stored in the set.
     ///
+    /// An empty outer range yields no gaps.
+    ///
     /// The iterator element type is `RangeInclusive<T>`.
     pub fn gaps<'a>(&'a self, outer_range: &'a RangeInclusive<T>) -> Gaps<'a, T, StepFnsT> {
         Gaps {
@@ -169,6 +171,7 @@ where
 
     /// Gets an iterator over all the stored ranges that are
     /// either partially or completely overlapped by the given range.
+    /// An empty range yields no matches.
     ///
     /// The iterator element type is `RangeInclusive<T>`.
     pub fn overlapping<R: Borrow<RangeInclusive<T>>>(&'_ self, range: R) -> Overlapping<'_, T, R> {
@@ -178,7 +181,7 @@ where
     }
 
     /// Returns `true` if any range in the set completely or partially
-    /// overlaps the given range.
+    /// overlaps the given range. An empty range overlaps nothing.
     pub fn overlaps(&self, range: &RangeInclusive<T>) -> bool {
         self.overlapping(range).next().is_some()
     }
@@ -552,17 +555,8 @@ mod tests {
         assert_eq!(forward, backward);
     }
 
-    // neccessary due to assertion on empty ranges
-    fn filter_ranges<T: Ord>(ranges: Vec<RangeInclusive<T>>) -> Vec<RangeInclusive<T>> {
-        ranges
-            .into_iter()
-            .filter(|range| range.start() != range.end())
-            .collect()
-    }
-
     #[proptest]
     fn test_arbitrary_set_u8(ranges: Vec<RangeInclusive<u8>>) {
-        let ranges: Vec<_> = filter_ranges(ranges);
         let set = ranges
             .iter()
             .fold(RangeInclusiveSet::new(), |mut set, range| {
@@ -634,6 +628,59 @@ mod tests {
             range_inclusive_set![0..=100, 200..=300, 400..=500],
             [0..=100, 200..=300, 400..=500].iter().cloned().collect(),
         );
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn construction_and_extension_skip_empty_ranges() {
+        let mut set: RangeInclusiveSet<_> = [2..=1, 1..=2].iter().cloned().collect();
+        set.extend([4..=1, 3..=4]);
+        assert_eq!(set, range_inclusive_set![1..=4]);
+        assert_eq!(set, range_inclusive_set![2..=1, 1..=4, 4..=1]);
+    }
+
+    #[test]
+    #[allow(clippy::reversed_empty_ranges)]
+    fn empty_ranges() {
+        let mut exhausted = 3..=3;
+        exhausted.next();
+        let mut exhausted_max = u32::MAX..=u32::MAX;
+        exhausted_max.next();
+        let original = range_inclusive_set![0..=9, u32::MAX..=u32::MAX];
+        for range in [
+            1..=0,
+            4..=3,
+            5..=4,
+            7..=3,
+            15..=14,
+            exhausted,
+            exhausted_max,
+        ] {
+            let mut set = original.clone();
+            set.insert(range.clone());
+            assert_eq!(set, original);
+            set.remove(range.clone());
+            assert_eq!(set, original);
+
+            assert!(!set.overlaps(&range));
+            let mut overlaps = set.overlapping(&range);
+            assert_eq!(overlaps.next(), None);
+            assert_eq!(overlaps.next_back(), None);
+            assert_eq!(set.overlapping(range.clone()).next_back(), None);
+            assert_eq!(set.gaps(&range).next(), None);
+            // Even with nothing stored, there must be no tail gap.
+            assert_eq!(RangeInclusiveSet::new().gaps(&range).next(), None);
+        }
+    }
+
+    #[test]
+    fn inclusive_singletons_are_nonempty() {
+        let mut set = range_inclusive_set![5..=5];
+        assert!(set.contains(&5));
+        assert!(set.overlaps(&(5..=5)));
+        set.remove(5..=5);
+        assert!(set.is_empty());
+        assert_eq!(set.gaps(&(5..=5)).next(), Some(5..=5));
     }
 
     #[proptest]
@@ -827,6 +874,14 @@ mod tests {
             serde_json::from_str(input).expect("Failed to deserialize");
         let reserialized = serde_json::to_string(&range_set).expect("Failed to re-serialize");
         assert_eq!(reserialized, input);
+    }
+
+    #[cfg(feature = "serde1")]
+    #[test]
+    fn deserialization_skips_empty_ranges() {
+        let set: RangeInclusiveSet<u32> =
+            serde_json::from_str("[[5,4],[1,1],[3,1]]").expect("Failed to deserialize");
+        assert_eq!(set, range_inclusive_set![1..=1]);
     }
 
     // const fn

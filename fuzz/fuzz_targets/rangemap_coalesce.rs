@@ -14,9 +14,8 @@ enum Op {
 impl Op {
     fn apply(self, map: &mut RangeMap<u8, u8>) {
         match self {
-            Op::Insert(r, v) if r.start < r.end => map.insert(r, v),
-            Op::Remove(r) if r.start < r.end => map.remove(r),
-            _ => (),
+            Op::Insert(r, v) => map.insert(r, v),
+            Op::Remove(r) => map.remove(r),
         }
     }
 }
