@@ -1,9 +1,8 @@
 use core::cmp::Ordering;
 use core::iter::{FusedIterator, Peekable};
-use core::marker::PhantomData;
 use core::ops::{Range, RangeInclusive};
 
-use crate::std_ext::*;
+use crate::std_ext::RangeExt;
 
 /// Trait to determine the ordering of the start and end of a range.
 trait RangeOrder {
@@ -36,14 +35,14 @@ impl<T: Ord> RangeOrder for RangeInclusive<T> {
 
 /// Range which can be merged with a next range if they overlap or are immediately adjacent.
 ///
-/// `StepFnsT` is only needed to tell whether end-inclusive ranges are adjacent.
-trait RangeMerge<StepFnsT>: Sized {
+/// `Adjacency` is only needed to tell whether end-inclusive ranges are adjacent.
+trait RangeMerge<Adjacency>: Sized {
     /// Merges this range and the next range, if they overlap or are immediately adjacent.
-    fn merge(&mut self, next: &Self) -> bool;
+    fn merge(&mut self, next: &Self, adjacency: Adjacency) -> bool;
 }
 
 impl<T: Ord + Clone> RangeMerge<()> for Range<T> {
-    fn merge(&mut self, other: &Self) -> bool {
+    fn merge(&mut self, other: &Self, _: ()) -> bool {
         if !self.touches(other) {
             return false;
         }
@@ -56,9 +55,17 @@ impl<T: Ord + Clone> RangeMerge<()> for Range<T> {
     }
 }
 
-impl<T: Ord + Clone, StepFnsT: StepFns<T>> RangeMerge<StepFnsT> for RangeInclusive<T> {
-    fn merge(&mut self, other: &Self) -> bool {
-        if !self.touches::<StepFnsT>(other) {
+// Erase the step provider so inclusive_set::Union keeps its original type.
+pub(crate) type Touches<T> = fn(&RangeInclusive<T>, &RangeInclusive<T>) -> bool;
+
+impl<T: Ord + Clone> RangeMerge<Option<Touches<T>>> for RangeInclusive<T> {
+    #[inline]
+    fn merge(&mut self, other: &Self, touches: Option<Touches<T>>) -> bool {
+        let contiguous = match touches {
+            Some(touches) => touches(self, other),
+            None => self.contains(other.start()),
+        };
+        if !contiguous {
             return false;
         }
 
@@ -110,42 +117,51 @@ fn test_intersect() {
 }
 
 /// Iterator that produces the union of two iterators of sorted ranges.
-pub struct Union<'a, T, L, R = L, StepFnsT = ()>
+pub struct Union<'a, T, I, Adjacency = ()>
 where
     T: 'a,
-    L: Iterator<Item = &'a T>,
-    R: Iterator<Item = &'a T>,
+    I: Iterator<Item = &'a T>,
 {
-    left: Peekable<L>,
-    right: Peekable<R>,
-    _phantom: PhantomData<StepFnsT>,
+    left: Peekable<I>,
+    right: Peekable<I>,
+    adjacency: Adjacency,
 }
 
-impl<'a, T, L, R, StepFnsT> Union<'a, T, L, R, StepFnsT>
+impl<'a, T, I, Adjacency> Union<'a, T, I, Adjacency>
 where
     T: 'a,
-    L: Iterator<Item = &'a T>,
-    R: Iterator<Item = &'a T>,
+    I: Iterator<Item = &'a T>,
 {
-    /// Create new Union iterator.
+    /// Creates a union of two sorted range iterators.
     ///
-    /// Requires that the two iterators produce sorted ranges.
-    pub fn new(left: L, right: R) -> Self {
+    /// For inclusive ranges this only merges overlaps. Use
+    /// [`RangeInclusiveSet::union`](crate::RangeInclusiveSet::union) to also
+    /// merge adjacent ranges using the set's step functions.
+    pub fn new(left: I, right: I) -> Self
+    where
+        Adjacency: Default,
+    {
+        Self::with_adjacency(left, right, Adjacency::default())
+    }
+
+    pub(crate) fn with_adjacency(left: I, right: I, adjacency: Adjacency) -> Self {
         Self {
             left: left.peekable(),
             right: right.peekable(),
-            _phantom: PhantomData,
+            adjacency,
         }
     }
 }
 
-impl<'a, R, I, StepFnsT> Iterator for Union<'a, R, I, I, StepFnsT>
+impl<'a, R, I, Adjacency> Iterator for Union<'a, R, I, Adjacency>
 where
-    R: RangeOrder + RangeMerge<StepFnsT> + Clone,
+    R: RangeOrder + RangeMerge<Adjacency> + Clone,
+    Adjacency: Copy,
     I: Iterator<Item = &'a R>,
 {
     type Item = R;
 
+    #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         // get start range
         let mut range = match (self.left.peek(), self.right.peek()) {
@@ -166,9 +182,10 @@ where
         .clone();
 
         // peek into next value of iterator and merge if it is contiguous
+        let adjacency = self.adjacency;
         let mut join = |iter: &mut Peekable<I>| {
             if let Some(next) = iter.peek() {
-                if range.merge(next) {
+                if range.merge(next, adjacency) {
                     iter.next().unwrap();
                     return true;
                 }
@@ -187,9 +204,10 @@ where
     }
 }
 
-impl<'a, R, I, StepFnsT> FusedIterator for Union<'a, R, I, I, StepFnsT>
+impl<'a, R, I, Adjacency> FusedIterator for Union<'a, R, I, Adjacency>
 where
-    R: RangeOrder + RangeMerge<StepFnsT> + Clone,
+    R: RangeOrder + RangeMerge<Adjacency> + Clone,
+    Adjacency: Copy,
     I: Iterator<Item = &'a R>,
 {
 }

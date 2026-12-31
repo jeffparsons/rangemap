@@ -109,7 +109,8 @@ where
         Intersection::new(self.iter(), other.iter())
     }
 
-    /// Return an iterator over the union of two range sets.
+    /// Returns an iterator over the union of two range sets, coalescing
+    /// overlapping and immediately adjacent ranges.
     pub fn union<'a>(&'a self, other: &'a Self) -> Union<'a, T> {
         Union::new(self.iter(), other.iter())
     }

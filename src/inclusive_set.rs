@@ -17,9 +17,17 @@ use crate::RangeInclusiveMap;
 /// Intersection iterator over two [`RangeInclusiveSet`].
 pub type Intersection<'a, T> = crate::operations::Intersection<'a, RangeInclusive<T>, Iter<'a, T>>;
 
-/// Union iterator over two [`RangeInclusiveSet`].
-pub type Union<'a, T, StepFnsT = T> =
-    crate::operations::Union<'a, RangeInclusive<T>, Iter<'a, T>, Iter<'a, T>, StepFnsT>;
+/// Union iterator over two [`RangeInclusiveSet`]s.
+///
+/// Prefer [`RangeInclusiveSet::union`] to `Union::new`. Only the set has
+/// the step functions needed to coalesce adjacent ranges. Constructing a
+/// union directly from iterators coalesces overlapping ranges only.
+pub type Union<'a, T> = crate::operations::Union<
+    'a,
+    RangeInclusive<T>,
+    Iter<'a, T>,
+    Option<crate::operations::Touches<T>>,
+>;
 
 #[derive(Clone, Hash, Eq, PartialEq, PartialOrd, Ord)]
 /// A set whose items are stored as ranges bounded
@@ -199,9 +207,15 @@ where
         self.rm.last_range_value().map(|(range, _)| range)
     }
 
-    /// Return an iterator over the union of two range sets.
-    pub fn union<'a>(&'a self, other: &'a Self) -> Union<'a, T, StepFnsT> {
-        Union::new(self.iter(), other.iter())
+    /// Returns an iterator over the union of two range sets, coalescing
+    /// overlapping and immediately adjacent ranges.
+    #[inline]
+    pub fn union<'a>(&'a self, other: &'a Self) -> Union<'a, T> {
+        Union::with_adjacency(
+            self.iter(),
+            other.iter(),
+            Some(RangeInclusiveExt::touches::<StepFnsT>),
+        )
     }
 
     /// Return an iterator over the intersection of two range sets.
@@ -710,6 +724,47 @@ mod tests {
             left.union(&right).collect::<Vec<_>>(),
             vec![0..=9, 11..=u32::MAX]
         );
+    }
+
+    #[test]
+    fn union_constructor_needs_no_step_functions() {
+        let left = range_inclusive_set![0u8..=5, 11..=15];
+        let right = range_inclusive_set![5u8..=10];
+        let union = Union::new(left.iter(), right.iter());
+        assert_eq!(union.collect::<Vec<_>>(), vec![0..=10, 11..=15]);
+    }
+
+    #[test]
+    fn union_with_custom_step_functions() {
+        #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        struct Key(u8);
+
+        struct Steps;
+        impl StepFns<Key> for Steps {
+            fn add_one(key: &Key) -> Key {
+                Key(key.0 + 1)
+            }
+
+            fn sub_one(key: &Key) -> Key {
+                Key(key.0 - 1)
+            }
+        }
+
+        // Callers can still name and consume Union without knowing how to step T.
+        fn ranges<T: Ord + Clone>(union: Union<'_, T>) -> Vec<RangeInclusive<T>> {
+            union.collect()
+        }
+
+        let mut left = RangeInclusiveSet::<Key, Steps>::new_with_step_fns();
+        let mut right = RangeInclusiveSet::<Key, Steps>::new_with_step_fns();
+        left.insert(Key(0)..=Key(1));
+        left.insert(Key(4)..=Key(u8::MAX));
+        right.insert(Key(2)..=Key(3));
+        right.insert(Key(u8::MAX)..=Key(u8::MAX));
+
+        let expected = vec![Key(0)..=Key(u8::MAX)];
+        assert_eq!(ranges(left.union(&right)), expected);
+        assert_eq!(ranges(right.union(&left)), expected);
     }
 
     #[proptest]
