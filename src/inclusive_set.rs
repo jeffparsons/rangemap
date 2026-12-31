@@ -18,7 +18,8 @@ use crate::RangeInclusiveMap;
 pub type Intersection<'a, T> = crate::operations::Intersection<'a, RangeInclusive<T>, Iter<'a, T>>;
 
 /// Union iterator over two [`RangeInclusiveSet`].
-pub type Union<'a, T> = crate::operations::Union<'a, RangeInclusive<T>, Iter<'a, T>>;
+pub type Union<'a, T, StepFnsT = T> =
+    crate::operations::Union<'a, RangeInclusive<T>, Iter<'a, T>, Iter<'a, T>, StepFnsT>;
 
 #[derive(Clone, Hash, Eq, PartialEq, PartialOrd, Ord)]
 /// A set whose items are stored as ranges bounded
@@ -199,7 +200,7 @@ where
     }
 
     /// Return an iterator over the union of two range sets.
-    pub fn union<'a>(&'a self, other: &'a Self) -> Union<'a, T> {
+    pub fn union<'a>(&'a self, other: &'a Self) -> Union<'a, T, StepFnsT> {
         Union::new(self.iter(), other.iter())
     }
 
@@ -691,6 +692,24 @@ mod tests {
             assert!(union.overlapping(&range).next().is_none());
             union.insert(range);
         }
+    }
+
+    #[proptest]
+    fn test_union_coalesces_u8(left: RangeInclusiveSet<u8>, right: RangeInclusiveSet<u8>) {
+        let mut expected = left.clone();
+        expected.extend(right.iter().cloned());
+
+        assert_eq!(left.union(&right).collect::<Vec<_>>(), expected.to_vec());
+    }
+
+    #[test]
+    fn union_coalesces_adjacent_ranges() {
+        let left = range_inclusive_set![0..=5, 11..=u32::MAX];
+        let right = range_inclusive_set![6..=9];
+        assert_eq!(
+            left.union(&right).collect::<Vec<_>>(),
+            vec![0..=9, 11..=u32::MAX]
+        );
     }
 
     #[proptest]
