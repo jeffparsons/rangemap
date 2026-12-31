@@ -1,3 +1,9 @@
+### v1.10.1 (2027-01-01)
+
+- **Fixes**
+    - `RangeSet::union` and `RangeInclusiveSet::union` now coalesce adjacent ranges, matching `&a | &b`. For example, the union of `0..5` and `5..10` now yields a single `0..10` range. Thanks to [marbaserge](https://github.com/jeffparsons/rangemap/issues/133) for reporting this and [kr1shhna](https://github.com/jeffparsons/rangemap/pull/134) for fixing it!
+
+
 ### v1.10.0 (2026-12-19)
 
 - **Fixes**
