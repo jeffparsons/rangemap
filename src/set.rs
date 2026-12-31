@@ -630,6 +630,21 @@ mod tests {
     }
 
     #[proptest]
+    fn test_union_coalesces_u8(left: RangeSet<u8>, right: RangeSet<u8>) {
+        let mut expected = left.clone();
+        expected.extend(right.iter().cloned());
+
+        assert_eq!(left.union(&right).collect::<Vec<_>>(), expected.to_vec());
+    }
+
+    #[test]
+    fn union_coalesces_adjacent_ranges() {
+        let left = range_set![0..5, 11..20];
+        let right = range_set![5..10];
+        assert_eq!(left.union(&right).collect::<Vec<_>>(), vec![0..10, 11..20]);
+    }
+
+    #[proptest]
     fn test_union_contains_u8(left: RangeSet<u8>, right: RangeSet<u8>) {
         let union = (&left) | (&right);
 

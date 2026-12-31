@@ -1,6 +1,9 @@
 use core::cmp::Ordering;
 use core::iter::{FusedIterator, Peekable};
+use core::marker::PhantomData;
 use core::ops::{Range, RangeInclusive};
+
+use crate::std_ext::*;
 
 /// Trait to determine the ordering of the start and end of a range.
 trait RangeOrder {
@@ -31,15 +34,17 @@ impl<T: Ord> RangeOrder for RangeInclusive<T> {
     }
 }
 
-/// Range which can be merged with a next range if they overlap.
-trait RangeMerge: Sized {
-    /// Merges this range and the next range, if they overlap.
+/// Range which can be merged with a next range if they overlap or are immediately adjacent.
+///
+/// `StepFnsT` is only needed to tell whether end-inclusive ranges are adjacent.
+trait RangeMerge<StepFnsT>: Sized {
+    /// Merges this range and the next range, if they overlap or are immediately adjacent.
     fn merge(&mut self, next: &Self) -> bool;
 }
 
-impl<T: Ord + Clone> RangeMerge for Range<T> {
+impl<T: Ord + Clone> RangeMerge<()> for Range<T> {
     fn merge(&mut self, other: &Self) -> bool {
-        if !self.contains(&other.start) {
+        if !self.touches(other) {
             return false;
         }
 
@@ -51,9 +56,9 @@ impl<T: Ord + Clone> RangeMerge for Range<T> {
     }
 }
 
-impl<T: Ord + Clone> RangeMerge for RangeInclusive<T> {
+impl<T: Ord + Clone, StepFnsT: StepFns<T>> RangeMerge<StepFnsT> for RangeInclusive<T> {
     fn merge(&mut self, other: &Self) -> bool {
-        if !self.contains(other.start()) {
+        if !self.touches::<StepFnsT>(other) {
             return false;
         }
 
@@ -105,7 +110,7 @@ fn test_intersect() {
 }
 
 /// Iterator that produces the union of two iterators of sorted ranges.
-pub struct Union<'a, T, L, R = L>
+pub struct Union<'a, T, L, R = L, StepFnsT = ()>
 where
     T: 'a,
     L: Iterator<Item = &'a T>,
@@ -113,9 +118,10 @@ where
 {
     left: Peekable<L>,
     right: Peekable<R>,
+    _phantom: PhantomData<StepFnsT>,
 }
 
-impl<'a, T, L, R> Union<'a, T, L, R>
+impl<'a, T, L, R, StepFnsT> Union<'a, T, L, R, StepFnsT>
 where
     T: 'a,
     L: Iterator<Item = &'a T>,
@@ -128,13 +134,14 @@ where
         Self {
             left: left.peekable(),
             right: right.peekable(),
+            _phantom: PhantomData,
         }
     }
 }
 
-impl<'a, R, I> Iterator for Union<'a, R, I>
+impl<'a, R, I, StepFnsT> Iterator for Union<'a, R, I, I, StepFnsT>
 where
-    R: RangeOrder + RangeMerge + Clone,
+    R: RangeOrder + RangeMerge<StepFnsT> + Clone,
     I: Iterator<Item = &'a R>,
 {
     type Item = R;
@@ -180,9 +187,9 @@ where
     }
 }
 
-impl<'a, R, I> FusedIterator for Union<'a, R, I>
+impl<'a, R, I, StepFnsT> FusedIterator for Union<'a, R, I, I, StepFnsT>
 where
-    R: RangeOrder + RangeMerge + Clone,
+    R: RangeOrder + RangeMerge<StepFnsT> + Clone,
     I: Iterator<Item = &'a R>,
 {
 }
